@@ -178,7 +178,9 @@ def set_desktop(folder, entry):
 def claude_code():
     """Claude Code's program: from PATH, or the one inside the Claude app."""
     found = shutil.which("claude")
-    inside = [p for f in desktop_folders() for p in f.glob("claude-code/**/claude.exe")]
+    # newer Claude apps keep it in %LOCALAPPDATA%\Claude-Data\claude_<id>\claude-code\<version>\...
+    folders = desktop_folders() + list(pathlib.Path(os.environ["LOCALAPPDATA"]).glob("Claude-Data/*"))
+    inside = [p for f in folders for p in f.glob("claude-code/**/claude.exe")]
     return found or (str(max(inside, key=lambda p: p.stat().st_mtime)) if inside else None)
 
 

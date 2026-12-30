@@ -6,7 +6,7 @@ import json, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from install import INGAME, game_dir  # noqa: E402
+from install import INGAME, claude_code, game_dir  # noqa: E402
 
 GAME = game_dir() or sys.exit("Civ 5 was not found; set CIV5_DIR to its folder.")
 
@@ -108,4 +108,19 @@ pc.env["CIV5_DIR"] = str(pc.game)
 no_python = {**pc.env, "PATH": os.environ["SystemRoot"] + r"\System32"}
 r = subprocess.run(double_click(pc.dir / "USB/Civ Coach/Install Civ Coach.bat"), env=no_python, input="\n", capture_output=True, text=True)
 assert r.returncode == 1 and "needs Python" in r.stdout, r.stdout + r.stderr
+
+# not on PATH: the newest Claude Code that the Claude app keeps in %LOCALAPPDATA%\Claude-Data is used
+pc = PC()
+versions = pc.dir / "Local/Claude-Data/claude_abc/claude-code"
+for i, v in enumerate(("2.1.353/aaa", "2.1.358/bbb")):
+    (versions / v).mkdir(parents=True)
+    (versions / v / "claude.exe").write_bytes(b"")
+    os.utime(versions / v / "claude.exe", (1e9 + i, 1e9 + i))
+saved = {k: os.environ.get(k) for k in ("PATH", "APPDATA", "LOCALAPPDATA")}
+os.environ.update(PATH=pc.env["PATH"].split(";", 1)[1], APPDATA=pc.env["APPDATA"], LOCALAPPDATA=pc.env["LOCALAPPDATA"])
+try:
+    assert claude_code() == str(versions / "2.1.358/bbb/claude.exe"), claude_code()
+finally:
+    for k, v in saved.items():
+        os.environ[k] = v
 print("install: OK")
