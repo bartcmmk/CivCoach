@@ -178,7 +178,7 @@ local handlers = {};
 Events = setmetatable({}, { __index = function(_, n)
 	return setmetatable({ Add = function(f) handlers[n] = f; end }, { __call = function() forbid("fired Events." .. n); end });
 end });
-Network = setmetatable({}, { __index = function(_, n) forbid("Network." .. n); end });
+Network = setmetatable({}, { __index = function(_, n) if n == "HasSentNetTurnComplete" then return function() return false; end; end forbid("Network." .. n); end });
 
 local data, writes = {}, 0;
 if arg[5] then dofile(arg[5]); data = STORE; end

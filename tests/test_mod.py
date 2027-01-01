@@ -78,6 +78,9 @@ def check_source():
                         r"GrowthThreshold|FoodDifferenceTimes100|UpgradePrice|Plot|Units|Cities)$")
     missing = sorted(u for u in used if u not in names)
     not_getters = sorted(u for u in used if not getter.search(u))
+    # the one thing ever asked of Network is whether the player has ended the turn
+    assert code.count("Network") - code.count("IsNetworkMultiPlayer") == code.count('s(Network, "HasSentNetTurnComplete")') == 1
+    code = code.replace('s(Network, "HasSentNetTurnComplete")', "")
     # nothing may go around q()/s(): no orders, no fired events, no direct method calls on game objects
     direct = set(re.findall(r":\s*([A-Za-z]\w*)\s*\(", code)) - {"SetUpdate"}
     fired = re.findall(r"\bNetwork\b|SelectionListGameNetMessage|\bGameEvents\b|\bLuaEvents\b|\bEvents\.\w+\(|\bloadstring\b", code)
@@ -112,6 +115,58 @@ def check_addon(tmp):
     assert lua_value(tmp, fake % "'some-other-mod'" + install.HOOK + tail) == "CivCoach"
     assert lua_value(tmp, fake % f"'{install.MOD_ID.upper()}'" + install.HOOK + tail) == ""
     assert sorted(f.name for f in target.rglob("*") if f.is_file()) == ["CivCoach.Civ5Pkg", "CivCoach.lua", "CivCoach.xml", "InGame.lua"]
+
+
+def check_rest(tmp, multiplayer):
+    """Nothing is read while the game calculates, and possible routes are read once a turn."""
+    scenario = """
+        local GATE = {};
+        for _, k in ipairs({ "Game:GetActivePlayer", "Game:GetGameTurn", "Game:IsProcessingMessages", "Game:IsNetworkMultiPlayer",
+            "Player:IsTurnActive", "Player:HasReceivedNetTurnComplete", "Player:IsAlive", "Player:IsHuman" }) do GATE[k] = true; end
+        local function reads() local n = 0; for k in pairs(calls) do if not GATE[k] then n = n + 1; end; end; return n; end
+        local function forget() for k in pairs(calls) do calls[k] = nil; end; end
+        local function poke(frames) for _ = 1, frames do handlers.SerialEventGameDataDirty(); update(0.02); end end
+        for _, what in ipairs({ "ai", "minor", "messages", "sent", "received", "notmyturn" }) do
+            poke(1200);                                       -- at rest: it reads
+            assert(reads() > 50, "reads nothing at rest before " .. what);
+            BUSY[what] = true; poke(1); forget(); poke(1000); -- 20 seconds of calculating, always something to refresh
+            assert(reads() == 0, "read during " .. what);
+            BUSY[what] = nil; forget(); poke(140);            -- not yet quiet for 3 seconds
+            assert(reads() == 0, "read too soon after " .. what);
+        end
+        -- a new turn: the active flag is already on while the cities are still being worked out
+        poke(1200); ROUTES = 0; TURN = TURN + 1; forget(); poke(140);
+        assert(reads() == 0 and ROUTES == 0, "read at the start of a turn");
+        poke(3000); assert(ROUTES == 1, "possible routes read " .. ROUTES .. " times in a turn");
+        -- interrupted in the middle of a refresh, at every possible step
+        for stop = 1, 60 do
+            poke(200 + stop); BUSY.ai = true; forget(); poke(30);
+            assert(reads() == 0, "went on reading after step " .. stop);
+            BUSY.ai = nil;
+        end
+        -- one long frozen frame is not three seconds of rest
+        BUSY.ai = true; poke(5); BUSY.ai = nil; forget(); update(30); update(0.02);
+        assert(reads() == 0, "a frozen frame counted as rest");
+        -- an AI player that never finishes: the rest is read after a while, possible routes are not
+        poke(1200); TURN = TURN + 1; ROUTES = 0; BUSY.ai = true; poke(2000); forget(); poke(200); assert(reads() == 0);
+        poke(3000); assert(reads() > 50 and ROUTES == 0, "stuck AI");
+        BUSY.ai = nil; poke(1500); assert(ROUTES == 1);
+        """
+    def swap(text, a, b):
+        assert text.count(a) == 1, a
+        return text.replace(a, b)
+    world = swap(multiplayer, "local outFile, callsFile", "BUSY, ROUTES = {}, 0;\nlocal outFile, callsFile")
+    world = swap(world, "IsTurnActive = true,", "IsTurnActive = function() return not BUSY.notmyturn; end, "
+                 "HasReceivedNetTurnComplete = function() return BUSY.received == true; end,")
+    world = swap(world, "GetTradeRoutesAvailable = function() return {}; end", "GetTradeRoutesAvailable = function() ROUTES = ROUTES + 1; return {}; end")
+    world = swap(world, '"LEADER_WU_ZETIAN")', '"LEADER_WU_ZETIAN", { IsTurnActive = function() return BUSY.ai == true; end })')
+    world = swap(world, "IsMinorCiv = true,", "IsMinorCiv = true, IsTurnActive = function() return BUSY.minor == true; end,")
+    world = swap(world, "IsNetworkMultiPlayer = true,", "IsNetworkMultiPlayer = true, IsProcessingMessages = function() return BUSY.messages == true; end,")
+    world = swap(world, 'if n == "HasSentNetTurnComplete" then return function() return false; end; end',
+                 'if n == "HasSentNetTurnComplete" then return function() return BUSY.sent == true; end; end')
+    world = swap(world, "if #violations > 0 then error(", scenario + "\nif #violations > 0 then error(")
+    (tmp / "rest.lua").write_text(world, encoding="utf-8")
+    run(tmp, tmp / "out6.lua", mock=tmp / "rest.lua")
 
 
 def main(keep_db=None):
@@ -164,6 +219,7 @@ def main(keep_db=None):
     who = {r["civ"]: r for r in section(mp, "rivals")}
     assert section(mp, "empire")["multiplayer"] is True and "multiplayer" not in e and section(mp, "meta")["problems"] == []
     assert who["Greece"]["attitude_shown"] == "human" and who["China"]["attitude_shown"].startswith("MAJOR_CIV_APPROACH"), who
+    check_rest(tmp, human)
     check_addon(tmp)
 
     if keep_db:

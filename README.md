@@ -75,7 +75,7 @@ claude mcp add --scope user civ-coach -- "C:\path\to\python.exe" "$env:LOCALAPPD
 ## Check that it works
 
 1. Start Civ 5 as usual and start or load a game. You do **not** need the Mods menu.
-2. Wait about 10 seconds on your turn.
+2. Wait about 10 seconds on your turn. In multiplayer, wait until the AI players are done as well.
 3. Open a **new** Claude chat and ask: *Which Civ game am I playing, and what turn is it?*
 
 If Claude answers with your civ and turn, everything is linked.
@@ -92,7 +92,7 @@ If Claude answers with your civ and turn, everything is linked.
 | --- | --- |
 | Claude doesn't know about your game | Quit Claude completely and open it again, then try a new chat. Still nothing? Ask it to "use the civ-coach tools". |
 | "No game data yet" | Start or load a game and wait a few seconds on your turn. If that doesn't help, close Civ 5 and run the installer again. |
-| Claude describes an old game | Check the turn number it gives. The data changes only while it is your turn. |
+| Claude describes an old game or turn | Check the turn number it gives. The data changes only while it is your turn, and starts a few seconds after Civ 5 has finished calculating. Possible trade routes are read once per turn. |
 | It stopped working after reinstalling or updating Civ 5 | Close Civ 5 and run **Install Civ Coach.bat** again. |
 | Civ 5 won't start, or friends can't join | Close Civ 5 and run **Remove Civ Coach.bat**. |
 | The installer stops because of another add-on | Another add-on replaces the same interface file (`InGame.lua`), as some versions of Enhanced User Interface do. The two can't be used together. |

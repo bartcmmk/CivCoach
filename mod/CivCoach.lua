@@ -13,6 +13,8 @@ local CHUNK = 8000;          -- characters per stored value
 local MIN_INTERVAL = 3;      -- seconds between refreshes while things change
 local MAP_INTERVAL = 20;     -- seconds between map refreshes within one turn
 local PLOTS_PER_STEP = 250;
+local QUIET = 3;             -- seconds the game must have been at rest before anything is read
+local AI_WAIT = 45;          -- seconds to wait for an AI player that never reports it is done
 
 ----------------------------------------------------------------
 -- Safe getters. A failing call is noted and yields nil.
@@ -696,8 +698,21 @@ local function routes(method)
 	return out;
 end
 
+-- The list of possible routes needs a path search to every city in reach, the heaviest thing
+-- read here, so it is read once a turn. The game's own screen also asks only when it is opened.
+local possibleRoutes, possibleTurn, possiblePlayer, aiDone = nil, nil, nil, false;
+local function readPossibleRoutes()
+	local turn, player = s(Game, "GetGameTurn"), s(Game, "GetActivePlayer");
+	if player ~= possiblePlayer then                -- hotseat: never show one player's list to the next
+		possibleRoutes, possibleTurn, possiblePlayer = nil, nil, player;
+	end
+	if aiDone and possibleTurn ~= turn then
+		possibleRoutes, possibleTurn = routes("GetTradeRoutesAvailable"), turn;
+	end
+end
+
 local function buildTrade()
-	emit("trade", { yours = routes("GetTradeRoutes"), possible = routes("GetTradeRoutesAvailable"),
+	emit("trade", { yours = routes("GetTradeRoutes"), possible = possibleRoutes, possible_turn = possibleTurn,
 		incoming = routes("GetTradeRoutesToYou") });
 end
 
@@ -875,10 +890,48 @@ local function buildHistory()
 end
 
 ----------------------------------------------------------------
+-- Is the game at rest?
+--
+-- Civ works out turns on one thread and runs scripts on another, and has no lock for scripts.
+-- Reading while it calculates can crash it: on 2 January 2027 the game and this file searched
+-- for trade routes at the same moment. So nothing is read unless it is the player's turn, every
+-- AI player is done, no messages are being processed, the player has not ended the turn, and all
+-- of that has held for QUIET seconds.
+----------------------------------------------------------------
+local clock, quietSince, lastCheck = 0, 0, -1000;
+local seenTurn, aiBusy, aiSince = nil, "", 0;
+
+local function atRest()
+	lastCheck = clock;
+	local id = s(Game, "GetActivePlayer");
+	local p = Players[id];
+	local resting = p ~= nil and q(p, "IsTurnActive") and not s(Game, "IsProcessingMessages");
+	if resting and s(Game, "IsNetworkMultiPlayer") then
+		resting = not s(Network, "HasSentNetTurnComplete") and not q(p, "HasReceivedNetTurnComplete");
+	end
+	local turn = s(Game, "GetGameTurn");
+	if turn ~= seenTurn then seenTurn = turn; resting = false; end
+
+	local busy = "";
+	for other = 0, GameDefines.MAX_CIV_PLAYERS do
+		local o = Players[other];
+		if o ~= nil and other ~= id and q(o, "IsAlive") and not q(o, "IsHuman") and q(o, "IsTurnActive") then
+			busy = busy .. other .. ",";
+		end
+	end
+	if busy ~= aiBusy then aiBusy = busy; aiSince = clock; end
+	aiDone = busy == "";
+	if not aiDone and clock - aiSince < AI_WAIT then resting = false; end
+
+	if not resting then quietSince = clock; end
+	return resting and clock - quietSince >= QUIET;
+end
+
+----------------------------------------------------------------
 -- Scheduler: one small job or one write per frame
 ----------------------------------------------------------------
 local jobs = {};
-local dirty, clock, lastStart, lastMap, lastTurn = true, 0, -1000, -1000, nil;
+local dirty, lastStart, lastMap, lastTurn = true, -1000, -1000, nil;
 local cycle, ready = 0, false;
 
 local function planCycle()
@@ -903,7 +956,7 @@ local function planCycle()
 		end;
 	end
 	jobs[#jobs + 1] = function() emit("cities", cities); end;
-	for _, f in ipairs({ buildUnits, buildRivals, buildCityStates, buildTrade, buildWorld, buildHistory }) do
+	for _, f in ipairs({ buildUnits, buildRivals, buildCityStates, readPossibleRoutes, buildTrade, buildWorld, buildHistory }) do
 		jobs[#jobs + 1] = f;
 	end
 	if newTurn or clock - lastMap >= MAP_INTERVAL then
@@ -923,19 +976,22 @@ local function planCycle()
 end
 
 local function step(dt)
-	clock = clock + (type(dt) == "number" and dt or 0.03);
+	-- after a hitch one frame can last seconds; that must not count as seconds of rest
+	clock = clock + math.min(type(dt) == "number" and dt or 0.03, 0.25);
 	if store == nil then return; end
-	if #writeQueue > 0 then writeOne(); return; end
+	local wanted = #jobs > 0 or (dirty and clock - lastStart >= MIN_INTERVAL);
+	if not wanted and #writeQueue == 0 and clock - lastCheck < 0.2 then return; end
+	local rest = atRest();                       -- checked again before every single step
+	if #writeQueue > 0 then writeOne(); return; end      -- only touches this mod's own file
+	if not wanted or not rest then return; end
+	if #jobs > 0 and s(Game, "GetGameTurn") ~= lastTurn then jobs = {}; dirty = true; end
 	if #jobs > 0 then
 		local job = table.remove(jobs, 1);
 		local ok, err = pcall(job);
 		if not ok then note("job: " .. tostring(err)); end
 		return;
 	end
-	if dirty and clock - lastStart >= MIN_INTERVAL then
-		local p = Players[Game.GetActivePlayer()];
-		if p ~= nil and q(p, "IsTurnActive") then planCycle(); end     -- idle while the AI moves
-	end
+	if clock - lastStart >= MIN_INTERVAL then planCycle(); end
 end
 
 local function markDirty() dirty = true; end

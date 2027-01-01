@@ -467,8 +467,17 @@ def trade_religion_congress(s, _):
     value = lambda r: -sum(r.get(k) or 0 for k in ("gold_to_origin", "science_to_origin", "food_to_destination", "production_to_destination"))
     possible = sorted(t.get("possible", []), key=value)
     slots = s.empire.get("trade_routes", {})
+    notes = []
+    if len(possible) > 30:
+        notes.append(f"best 30 of {len(possible)}")
+    if t.get("possible_turn") not in (None, s.empire.get("turn")):
+        notes.append(f"as of turn {t['possible_turn']}")
+    if "possible" not in t:
+        possible_text = "not read yet; this is read once a turn, a few seconds after the turn starts"
+    else:
+        possible_text = "\n".join(map(line, possible[:30]))
     return join(block("Your trade routes", f"{slots.get('used')} of {slots.get('slots')} slots used\n" + "\n".join(map(line, t.get("yours", [])))),
-                block("Possible routes" + (f" (best 30 of {len(possible)})" if len(possible) > 30 else ""), "\n".join(map(line, possible[:30]))),
+                block("Possible routes" + (f" ({', '.join(notes)})" if notes else ""), possible_text),
                 block("Foreign routes to you", "\n".join(map(line, t.get("incoming", [])))),
                 block("Religion", dump(w.get("religion", {}))),
                 block("Spies", dump(w.get("spies", []))),
